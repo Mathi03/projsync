@@ -1,0 +1,29 @@
+# Binarios
+/projsync
+/bin/
+/dist/
+
+# Go
+*.test
+*.out
+coverage.*
+vendor/
+
+# Editor
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Estado local del propio projsync (si lo usas en su propio repo)
+.projsync/
+!.projsync.yaml
+
+# Credenciales de desarrollo (nunca committear)
+.env
+.env.local
+*.age
+!testdata/*.age
