@@ -40,6 +40,7 @@ func newRootCommand(version string) *cobra.Command {
 
 	cmd.AddCommand(newInitCommand())
 	cmd.AddCommand(newPushCommand())
+	cmd.AddCommand(newPullCommand())
 
 	return cmd
 }
