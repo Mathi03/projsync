@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -62,6 +63,7 @@ can confirm the remote state is the expected one before editing.`,
 // HANDOFF marker. It intentionally does not duplicate any of push's
 // logic — the shared path lives in doPush.
 func runHandoff(ctx context.Context, stdout io.Writer, f handoffFlags) error {
+	slog.Info("handoff started", "dry_run", f.dryRun, "allow_secrets", f.allowSecrets)
 	res, err := doPush(ctx, stdout, pushFlags{
 		allowSecrets: f.allowSecrets,
 		dryRun:       f.dryRun,
@@ -97,5 +99,7 @@ func runHandoff(ctx context.Context, stdout io.Writer, f handoffFlags) error {
 	}
 
 	fmt.Fprintln(stdout, "[ok] Handoff complete — safe to switch devices")
+	slog.Info("handoff complete",
+		"device", marker.Device, "snapshot", marker.SnapshotID, "clean", marker.Clean)
 	return nil
 }

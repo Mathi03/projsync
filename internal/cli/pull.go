@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -64,6 +65,7 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	slog.Info("pull started", "dry_run", f.dryRun)
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -127,6 +129,7 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 	//     from a different machine.
 	if marker, err := loadHandoffMarker(ctx, backend, identity); err != nil {
 		fmt.Fprintf(stdout, "warning: read handoff marker: %v\n", err)
+		slog.Warn("handoff marker read failed", "err", err)
 	} else if marker != nil {
 		cleanStr := "clean"
 		if !marker.Clean {
@@ -139,6 +142,7 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 				"  [warn] Last handoff was from this device (%s).\n"+
 					"         Remote may not reflect work from another device.\n",
 				marker.Device)
+			slog.Warn("handoff device matches local", "device", marker.Device)
 		}
 	}
 
@@ -147,6 +151,7 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 	localFiles, scanErrs := scan.Walk(cwd, m.Include, m.Exclude, false)
 	for _, e := range scanErrs {
 		fmt.Fprintf(stdout, "warning: %v\n", e)
+		slog.Warn("scan error", "err", e)
 	}
 	localByPath := make(map[string]scan.FileEntry, len(localFiles))
 	for _, fe := range localFiles {
@@ -204,6 +209,8 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 		}
 		fmt.Fprintf(stdout, "  [dn] %s (%s)\n",
 			relPath, humanBytes(len(plaintext)))
+		slog.Debug("downloaded object", "path", relPath, "hash", entry.Hash,
+			"bytes", len(plaintext))
 		downloadedBytes += int64(len(plaintext))
 		downloadedCount++
 	}
@@ -219,6 +226,7 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 	sort.Strings(localOnly)
 	for _, p := range localOnly {
 		fmt.Fprintf(stdout, "  [warn] Local file not in remote snapshot (kept): %s\n", p)
+		slog.Warn("local file not in remote snapshot", "path", p)
 	}
 
 	// 10. Record the snapshot we just applied so push can detect drift
@@ -246,6 +254,9 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 			downloadedCount, humanBytes(int(downloadedBytes)))
 		fmt.Fprintf(stdout, "[ok] Applied snapshot %s\n", remote.ID)
 	}
+
+	slog.Info("pull complete",
+		"snapshot", remote.ID, "files", downloadedCount, "bytes", downloadedBytes)
 
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -123,6 +124,7 @@ func doPush(ctx context.Context, stdout io.Writer, f pushFlags) (*pushResult, er
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	slog.Info("push started", "dry_run", f.dryRun, "allow_secrets", f.allowSecrets)
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -171,7 +173,9 @@ func doPush(ctx context.Context, stdout io.Writer, f pushFlags) (*pushResult, er
 	files, scanErrs := scan.Walk(cwd, m.Include, m.Exclude, false)
 	for _, e := range scanErrs {
 		fmt.Fprintf(stdout, "warning: %v\n", e)
+		slog.Warn("scan error", "err", e)
 	}
+	slog.Debug("scan complete", "files", len(files))
 
 	// 6. Storage backend.
 	backend, err := pushBackendFactory(m, accessKey, secretKey)
@@ -252,6 +256,8 @@ func doPush(ctx context.Context, stdout io.Writer, f pushFlags) (*pushResult, er
 		}
 		fmt.Fprintf(stdout, "  [up] %s (%s)\n",
 			relPath, humanBytes(len(ct)))
+		slog.Debug("uploaded object", "path", relPath, "hash", fe.Hash,
+			"bytes", len(ct), "deduped", exists)
 		uploadedBytes += int64(len(ct))
 		uploadedCount++
 	}
@@ -314,6 +320,9 @@ func doPush(ctx context.Context, stdout io.Writer, f pushFlags) (*pushResult, er
 	// The --force flag is wired through the flag set for future
 	// divergence detection; until that lands we simply accept it.
 	_ = f.force
+
+	slog.Info("push complete",
+		"snapshot", snap.ID, "files", uploadedCount, "bytes", uploadedBytes)
 
 	return &pushResult{
 		Snapshot:      snap,

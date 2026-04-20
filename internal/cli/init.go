@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,7 @@ func runInit(ctx context.Context, stdin io.Reader, stdout io.Writer, f initFlags
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	slog.Info("init started", "name", f.name, "bucket", f.bucket)
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -151,6 +153,7 @@ func runInit(ctx context.Context, stdin io.Reader, stdout io.Writer, f initFlags
 		// Don't fail init if cleanup fails — the put succeeded so the
 		// credentials are good. Surface it as a warning instead.
 		fmt.Fprintf(stdout, "warning: could not clean up probe object %q: %v\n", probeKey, err)
+		slog.Warn("probe cleanup failed", "key", probeKey, "err", err)
 	}
 
 	// 7. Create local .projsync/ state directory.
@@ -175,6 +178,7 @@ func runInit(ctx context.Context, stdin io.Reader, stdout io.Writer, f initFlags
 	fmt.Fprintln(stdout, "  2. Edit .projsync.yaml to adjust include/exclude")
 	fmt.Fprintln(stdout, "  3. Run: projsync push")
 
+	slog.Info("init complete", "project_id", m.ProjectID, "device", device)
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -48,6 +49,7 @@ func runStatus(ctx context.Context, stdout, _ io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	slog.Info("status started")
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -88,6 +90,7 @@ func runStatus(ctx context.Context, stdout, _ io.Writer) error {
 	localFiles, scanErrs := scan.Walk(cwd, m.Include, m.Exclude, false)
 	for _, e := range scanErrs {
 		fmt.Fprintf(stdout, "warning: %v\n", e)
+		slog.Warn("scan error", "err", e)
 	}
 	localByPath := make(map[string]scan.FileEntry, len(localFiles))
 	for _, fe := range localFiles {
@@ -184,6 +187,11 @@ func runStatus(ctx context.Context, stdout, _ io.Writer) error {
 		fmt.Fprintln(stdout)
 	}
 	fmt.Fprintf(stdout, "  Unchanged: %d file(s)\n", unchanged)
+	slog.Info("status complete",
+		"modified", len(modified),
+		"added_local", len(addedLocal),
+		"remote_only", len(remoteOnly),
+		"unchanged", unchanged)
 
 	return nil
 }
