@@ -3,14 +3,15 @@ package main
 import (
 	"fmt"
 	"os"
+
+	"github.com/Mathi03/projsync/internal/cli"
 )
 
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println(version)
-		return
+	if err := cli.Execute(version); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
 	}
-	fmt.Println("projsync", version, "— use --help for usage")
 }
