@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"filippo.io/age"
 	"github.com/spf13/cobra"
 
 	"github.com/Mathi03/projsync/internal/crypto"
@@ -118,6 +120,28 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 	fmt.Fprintf(stdout, "  [dn] Last push: %s, %s ago\n",
 		remote.DeviceName, humanAgo(time.Since(remote.CreatedAt)))
 
+	// 5b. If a handoff marker exists, surface it. This is strictly
+	//     informational; a missing or malformed marker must not block
+	//     the pull. If the marker was produced by *this* device we
+	//     warn the user that the remote likely doesn't carry work
+	//     from a different machine.
+	if marker, err := loadHandoffMarker(ctx, backend, identity); err != nil {
+		fmt.Fprintf(stdout, "warning: read handoff marker: %v\n", err)
+	} else if marker != nil {
+		cleanStr := "clean"
+		if !marker.Clean {
+			cleanStr = "dirty"
+		}
+		fmt.Fprintf(stdout, "  [dn] Last handoff: %s, %s ago (%s)\n",
+			marker.Device, humanAgo(time.Since(marker.Timestamp)), cleanStr)
+		if len(m.Devices) > 0 && marker.Device == m.Devices[0].Name {
+			fmt.Fprintf(stdout,
+				"  [warn] Last handoff was from this device (%s).\n"+
+					"         Remote may not reflect work from another device.\n",
+				marker.Device)
+		}
+	}
+
 	// 6. Walk the local tree so we can diff by hash. Scan errors are
 	//    warnings — a single unreadable file shouldn't stop the pull.
 	localFiles, scanErrs := scan.Walk(cwd, m.Include, m.Exclude, false)
@@ -224,6 +248,35 @@ func runPull(ctx context.Context, stdout io.Writer, f pullFlags) error {
 	}
 
 	return nil
+}
+
+// loadHandoffMarker fetches HANDOFF.json.age if present and returns
+// the decoded marker. Absence is a valid result (nil, nil). Any other
+// error is returned to the caller so pull can decide whether to warn
+// or fail — in the MVP pull always warns and continues.
+func loadHandoffMarker(ctx context.Context, backend storage.Backend, identity age.Identity) (*HandoffMarker, error) {
+	rc, err := backend.Get(ctx, handoffKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, nil //nolint:nilnil // absent marker is a valid result.
+		}
+		return nil, err
+	}
+	defer rc.Close()
+
+	ciphertext, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, fmt.Errorf("read HANDOFF: %w", err)
+	}
+	plaintext, err := crypto.DecryptBytes(ciphertext, identity)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt HANDOFF: %w", err)
+	}
+	var marker HandoffMarker
+	if err := json.Unmarshal(plaintext, &marker); err != nil {
+		return nil, fmt.Errorf("parse HANDOFF: %w", err)
+	}
+	return &marker, nil
 }
 
 // humanAgo formats a time.Duration as a short, human-friendly string

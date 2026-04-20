@@ -42,6 +42,7 @@ func newRootCommand(version string) *cobra.Command {
 	cmd.AddCommand(newPushCommand())
 	cmd.AddCommand(newPullCommand())
 	cmd.AddCommand(newStatusCommand())
+	cmd.AddCommand(newHandoffCommand())
 
 	return cmd
 }

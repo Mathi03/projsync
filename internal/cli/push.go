@@ -29,6 +29,20 @@ type pushFlags struct {
 	dryRun       bool
 }
 
+// pushResult is what doPush hands back to its caller. Commands like
+// handoff need the in-memory snapshot and recipients so they can
+// publish additional encrypted markers (HANDOFF.json.age) after the
+// core upload succeeds.
+type pushResult struct {
+	Snapshot      *snapshot.Snapshot
+	Recipients    []age.Recipient
+	Backend       storage.Backend
+	UploadedCount int
+	UploadedBytes int64
+	DryRun        bool
+	DeviceName    string
+}
+
 // secretPatterns lists the regex rules applied by scanSecrets. Each
 // pattern has a short label that gets surfaced to the user when a hit
 // fires, so they know *why* the scan failed.
@@ -52,6 +66,16 @@ var secretPatterns = []struct {
 type secretHit struct {
 	Path  string
 	Label string
+}
+
+// pushBackendFactory mirrors pullBackendFactory so a future test can
+// swap in a fake backend. Production default returns a real S3
+// backend.
+var pushBackendFactory = func(m *manifest.Manifest, accessKey, secretKey string) (storage.Backend, error) {
+	return storage.NewS3Backend(
+		m.Storage.Endpoint, m.Storage.Region, m.Storage.Bucket,
+		m.ProjectID, accessKey, secretKey,
+	)
 }
 
 func newPushCommand() *cobra.Command {
@@ -81,54 +105,65 @@ updated to match.`,
 	return cmd
 }
 
-// runPush executes the push flow. Factoring this out of the cobra glue
-// keeps the command logic testable (though full end-to-end coverage is
-// manual for the MVP — push touches keychain, filesystem and network).
+// runPush is the thin wrapper around doPush that drives the `push`
+// subcommand. Handoff calls doPush directly so it can publish the
+// HANDOFF marker after the core upload.
 func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
+	_, err := doPush(ctx, stdout, f)
+	return err
+}
+
+// doPush performs the end-to-end push flow and returns enough context
+// for callers to chain additional work (handoff marker, future
+// verification steps) without re-deriving state.
+//
+// Errors are returned wrapped with the "push:" prefix so the message
+// surface is identical between `projsync push` and `projsync handoff`.
+func doPush(ctx context.Context, stdout io.Writer, f pushFlags) (*pushResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("push: get cwd: %w", err)
+		return nil, fmt.Errorf("push: get cwd: %w", err)
 	}
 	manifestPath := filepath.Join(cwd, manifest.FileName)
 
 	// 1. Manifest. A missing file here almost always means the user ran
 	//    push from the wrong directory, so the error points at the fix.
 	if _, err := os.Stat(manifestPath); errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("push: not a projsync project, run projsync init")
+		return nil, fmt.Errorf("push: not a projsync project, run projsync init")
 	}
 	m, err := manifest.Load(manifestPath)
 	if err != nil {
-		return fmt.Errorf("push: %w", err)
+		return nil, fmt.Errorf("push: %w", err)
 	}
 
 	// 2. Keychain secrets.
 	accessKey, secretKey, err := keychain.LoadR2Credentials(m.ProjectID)
 	if err != nil {
 		if errors.Is(err, keychain.ErrNotFound) {
-			return fmt.Errorf("push: credentials not found, run projsync init")
+			return nil, fmt.Errorf("push: credentials not found, run projsync init")
 		}
-		return fmt.Errorf("push: load credentials: %w", err)
+		return nil, fmt.Errorf("push: load credentials: %w", err)
 	}
 	privKey, err := keychain.LoadAgePrivateKey(m.ProjectID)
 	if err != nil {
 		if errors.Is(err, keychain.ErrNotFound) {
-			return fmt.Errorf("push: age private key not found, run projsync init")
+			return nil, fmt.Errorf("push: age private key not found, run projsync init")
 		}
-		return fmt.Errorf("push: load age key: %w", err)
+		return nil, fmt.Errorf("push: load age key: %w", err)
 	}
 
 	// 3 + 4. Recipients (everyone in the manifest) and our own identity.
 	recipients, err := crypto.ParseRecipients(manifest.FindPublicKeys(m))
 	if err != nil {
-		return fmt.Errorf("push: %w", err)
+		return nil, fmt.Errorf("push: %w", err)
 	}
 	identity, err := crypto.ParseIdentity(privKey)
 	if err != nil {
-		return fmt.Errorf("push: %w", err)
+		return nil, fmt.Errorf("push: %w", err)
 	}
 
 	// 5. Walk the tree. Scan errors are warnings — a single unreadable
@@ -139,18 +174,15 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 	}
 
 	// 6. Storage backend.
-	backend, err := storage.NewS3Backend(
-		m.Storage.Endpoint, m.Storage.Region, m.Storage.Bucket,
-		m.ProjectID, accessKey, secretKey,
-	)
+	backend, err := pushBackendFactory(m, accessKey, secretKey)
 	if err != nil {
-		return fmt.Errorf("push: %w", err)
+		return nil, fmt.Errorf("push: %w", err)
 	}
 
 	// 7. Pull the last snapshot for diffing. Missing is fine (first push).
 	remote, err := loadRemoteSnapshot(ctx, backend, identity)
 	if err != nil {
-		return fmt.Errorf("push: load remote snapshot: %w", err)
+		return nil, fmt.Errorf("push: load remote snapshot: %w", err)
 	}
 
 	// 8. Secret scanner (unless overridden). Runs against the full
@@ -160,10 +192,10 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 	if !f.allowSecrets {
 		hits, err := scanSecrets(cwd, files)
 		if err != nil {
-			return fmt.Errorf("push: secret scan: %w", err)
+			return nil, fmt.Errorf("push: secret scan: %w", err)
 		}
 		if len(hits) > 0 {
-			return secretScanError(hits)
+			return nil, secretScanError(hits)
 		}
 	} else {
 		fmt.Fprintln(stdout,
@@ -193,16 +225,16 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 
 		exists, err := backend.Exists(ctx, objKey)
 		if err != nil {
-			return fmt.Errorf("push: exists %s: %w", objKey, err)
+			return nil, fmt.Errorf("push: exists %s: %w", objKey, err)
 		}
 
 		content, err := os.ReadFile(filepath.Join(cwd, relPath)) //nolint:gosec // path derived from scan.Walk of cwd.
 		if err != nil {
-			return fmt.Errorf("push: read %s: %w", relPath, err)
+			return nil, fmt.Errorf("push: read %s: %w", relPath, err)
 		}
 		ct, err := crypto.EncryptBytes(content, recipients)
 		if err != nil {
-			return fmt.Errorf("push: encrypt %s: %w", relPath, err)
+			return nil, fmt.Errorf("push: encrypt %s: %w", relPath, err)
 		}
 
 		if f.dryRun {
@@ -215,7 +247,7 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 
 		if !exists {
 			if err := backend.Put(ctx, objKey, bytes.NewReader(ct)); err != nil {
-				return fmt.Errorf("push: upload %s: %w", relPath, err)
+				return nil, fmt.Errorf("push: upload %s: %w", relPath, err)
 			}
 		}
 		fmt.Fprintf(stdout, "  [up] %s (%s)\n",
@@ -230,14 +262,15 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 	// The snapshot's device name comes from the first device in the
 	// manifest — `init` puts the local device there, and rekeying/
 	// multi-device additions are out of MVP scope.
-	snap := snapshot.New(m.Devices[0].Name, inputs)
+	deviceName := m.Devices[0].Name
+	snap := snapshot.New(deviceName, inputs)
 	snapData, err := snapshot.Marshal(snap)
 	if err != nil {
-		return fmt.Errorf("push: marshal snapshot: %w", err)
+		return nil, fmt.Errorf("push: marshal snapshot: %w", err)
 	}
 	snapCT, err := crypto.EncryptBytes(snapData, recipients)
 	if err != nil {
-		return fmt.Errorf("push: encrypt snapshot: %w", err)
+		return nil, fmt.Errorf("push: encrypt snapshot: %w", err)
 	}
 
 	if f.dryRun {
@@ -247,22 +280,22 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 	} else {
 		snapKey := snapshot.SnapshotKey(snap)
 		if err := backend.Put(ctx, snapKey, bytes.NewReader(snapCT)); err != nil {
-			return fmt.Errorf("push: upload snapshot: %w", err)
+			return nil, fmt.Errorf("push: upload snapshot: %w", err)
 		}
 		if err := backend.Put(ctx, snapshot.CurrentKey, bytes.NewReader(snapCT)); err != nil {
-			return fmt.Errorf("push: publish CURRENT: %w", err)
+			return nil, fmt.Errorf("push: publish CURRENT: %w", err)
 		}
 
 		// 14. Persist the last snapshot id locally so future runs can
 		//     detect unexpected remote state.
 		stateDir := filepath.Join(cwd, ".projsync")
 		if err := os.MkdirAll(stateDir, 0o755); err != nil {
-			return fmt.Errorf("push: create state dir: %w", err)
+			return nil, fmt.Errorf("push: create state dir: %w", err)
 		}
 		statePath := filepath.Join(stateDir, "state.json")
 		stateJSON := fmt.Sprintf("{\"last_snapshot\":%q}\n", snap.ID)
 		if err := os.WriteFile(statePath, []byte(stateJSON), 0o644); err != nil { //nolint:gosec // state file is not sensitive.
-			return fmt.Errorf("push: write state.json: %w", err)
+			return nil, fmt.Errorf("push: write state.json: %w", err)
 		}
 	}
 
@@ -282,7 +315,15 @@ func runPush(ctx context.Context, stdout io.Writer, f pushFlags) error {
 	// divergence detection; until that lands we simply accept it.
 	_ = f.force
 
-	return nil
+	return &pushResult{
+		Snapshot:      snap,
+		Recipients:    recipients,
+		Backend:       backend,
+		UploadedCount: uploadedCount,
+		UploadedBytes: uploadedBytes,
+		DryRun:        f.dryRun,
+		DeviceName:    deviceName,
+	}, nil
 }
 
 // loadRemoteSnapshot fetches CURRENT.json.age if present and returns
