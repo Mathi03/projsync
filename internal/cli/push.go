@@ -206,10 +206,25 @@ func doPush(ctx context.Context, stdout io.Writer, f pushFlags) (*pushResult, er
 			"WARNING: --allow-secrets is set. Pre-push secret scanner is DISABLED.")
 	}
 
-	// 9. Diff. We only act on toUpload here; download handling belongs
-	//    in `projsync pull`.
+	// 9. Compute what needs uploading. A local file is uploaded when it's
+	//    new to the remote OR its hash has diverged from the remote's
+	//    record. snapshot.Diff intentionally routes divergence to
+	//    "download" (remote-wins) which is the wrong policy for push: if
+	//    we published a snapshot referencing the new hash without first
+	//    uploading the new object, `pull` on another device would 404.
 	inputs := toSnapshotInputs(files)
-	toUpload, _, _ := snapshot.Diff(inputs, remote)
+	toUpload := make([]string, 0, len(inputs))
+	for _, fi := range inputs {
+		if remote == nil {
+			toUpload = append(toUpload, fi.RelPath)
+			continue
+		}
+		rentry, ok := remote.Files[fi.RelPath]
+		if !ok || rentry.Hash != fi.Hash {
+			toUpload = append(toUpload, fi.RelPath)
+		}
+	}
+	sort.Strings(toUpload)
 
 	// 10. Upload new/changed files as content-addressed objects. Dedup
 	//     against the remote so we don't re-upload bytes we already have.
