@@ -39,6 +39,7 @@ func newRootCommand(version string) *cobra.Command {
 		"enable debug-level logging")
 
 	cmd.AddCommand(newInitCommand())
+	cmd.AddCommand(newPushCommand())
 
 	return cmd
 }
