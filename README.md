@@ -19,7 +19,7 @@ AI-agent configuration (`.claude/`, `CLAUDE.md`, `.cursor/`, `.serena/`, in-flig
 ## Install
 
 ```bash
-go install github.com/Mathi03/projsync/cmd/projsync@latest
+go install github.com/Mathi031/projsync/cmd/projsync@latest
 ```
 
 Requires Go 1.26+ and a working OS keychain: macOS Keychain, GNOME Keyring (Linux), KDE Wallet, or Windows Credential Manager. WSL users without a desktop session need `dbus` + `gnome-keyring` — see the [WSL setup](#wsl-setup) section.
@@ -27,7 +27,7 @@ Requires Go 1.26+ and a working OS keychain: macOS Keychain, GNOME Keyring (Linu
 Build from source:
 
 ```bash
-git clone https://github.com/Mathi03/projsync
+git clone https://github.com/Mathi031/projsync
 cd projsync && make build
 ./projsync --version
 ```
